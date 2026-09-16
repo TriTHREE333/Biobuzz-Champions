@@ -10,7 +10,7 @@ import com.qualcomm.robotcore.util.ElapsedTime;
 public class AhmedF_Shooter_Turret extends LinearOpMode {
     private Limelight3A limelight;
     private DcMotorEx turret;
-    private DcMotorEx ramp;
+    private DcMotorEx hood;
     private DcMotorEx flywheelLeft;
     private DcMotorEx flywheelRight;
     private static final double TURRET_TICKS_PER_REV = 537.7;
@@ -30,8 +30,8 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
     private static final double RAMP_KD = 0.001;
     private double turretIntegral = 0;
     private double turretLastError = 0;
-    private double rampIntegral = 0;
-    private double rampLastError = 0;
+    private double hoodIntegral = 0;
+    private double hoodLastError = 0;
     private long lastLoopTime;
     private boolean autoAim = true;
     private boolean lastAimButton = false;
@@ -41,6 +41,13 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
     private static final double RAMP_TOLERANCE = 1.0;
     private static final double MIN_DISTANCE = 12.0;
     private static final double MAX_DISTANCE = 100.0;
+    double dt;
+    double cameraHeight =
+            0.40;
+    double targetHeight =
+            1.20;
+    double cameraAngle =
+            0.0;
     @Override
     public void runOpMode() {
         limelight = hardwareMap.get(
@@ -51,9 +58,9 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
                 DcMotorEx.class,
                 "turret"
         );
-        ramp = hardwareMap.get(
+        hood = hardwareMap.get(
                 DcMotorEx.class,
-                "ramp"
+                "hood"
         );
         flywheelLeft = hardwareMap.get(
                 DcMotorEx.class,
@@ -66,7 +73,7 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         turret.setZeroPowerBehavior(
                 DcMotor.ZeroPowerBehavior.BRAKE
         );
-        ramp.setZeroPowerBehavior(
+        hood.setZeroPowerBehavior(
                 DcMotor.ZeroPowerBehavior.BRAKE
         );
         flywheelLeft.setMode(
@@ -81,10 +88,10 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         turret.setMode(
                 DcMotor.RunMode.RUN_USING_ENCODER
         );
-        ramp.setMode(
+        hood.setMode(
                 DcMotor.RunMode.STOP_AND_RESET_ENCODER
         );
-        ramp.setMode(
+        hood.setMode(
                 DcMotor.RunMode.RUN_USING_ENCODER
         );
         limelight.setPollRateHz(100);
@@ -94,32 +101,36 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         waitForStart();
         while (opModeIsActive()) {
             double now = System.nanoTime();
-            double dt = (now - lastLoopTime) / 1e9;
+            dt = (now - lastLoopTime) / 1e9;
             if (dt <= 0) {
                 dt = 0.01;
             }
-            lastLoopTime = (long) now;
-            boolean aimButton = gamepad1.right_bumper;
-            if (aimButton && !lastAimButton) {
+
+            //Used wasPressed instead of the boolean algorithm
+            if (gamepad1.rightBumperWasPressed()) {
                 autoAim = !autoAim;
             }
-            lastAimButton = aimButton;
+
             if (autoAim) {
                 autoAim();
             } else {
                 manualTurret();
             }
-            manualRampOverride();
+
+            manualHoodOverride();
+
             boolean fireButton = gamepad1.right_trigger > 0.5;
             if (fireButton && !lastFireButton) {
                 fireTimer.reset();
             }
             lastFireButton = fireButton;
+
             if (fireButton) {
                 runShooter();
             } else {
                 stopShooter();
             }
+
             if (gamepad1.left_bumper) {
                 runShooter();
             }
@@ -129,57 +140,65 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
             if (gamepad1.b) {
                 autoAim = true;
             }
+
             sleep(5);
         }
         limelight.stop();
         turret.setPower(0);
-        ramp.setPower(0);
+        hood.setPower(0);
         stopShooter();
     }
+
     private void autoAim() {
         LLResult result = limelight.getLatestResult();
+
         if (result == null || !result.isValid()) {
             turret.setPower(0);
             return;
         }
+
         double tx = result.getTx();
         double turretAngle = getTurretAngle();
+
         double targetAngle = turretAngle + tx;
+
         targetAngle = clamp(
                 targetAngle,
                 TURRET_MIN,
                 TURRET_MAX
         );
+
         double error = targetAngle - turretAngle;
-        turretIntegral += error * 0.01;
+        turretIntegral += error * dt;
         turretIntegral = clamp(
                 turretIntegral,
                 -50,
                 50
         );
+
         double derivative =
-                (error - turretLastError) / 0.01;
+                (error - turretLastError) / dt;
         double power =
                 TURRET_KP * error
                         + TURRET_KI * turretIntegral
                         + TURRET_KD * derivative;
-        power = clamp(
-                power,
-                -0.75,
-                0.75
-        );
+
+        //Removed Power clamping beacuse the motor driver already clamps at 1 and we need max turning speed
+
         if (Math.abs(error) < 0.15) {
             power = 0;
         }
+
         turret.setPower(power);
         turretLastError = error;
         double distance = getDistance(result);
         if (distance > 0) {
-            double rampTarget =
-                    calculateRampAngle(distance);
-            runRampPID(rampTarget);
+            double hoodTarget =
+                    calculateHoodAngle(distance);
+            runHoodPID(hoodTarget);
         }
     }
+
     private void manualTurret() {
         double power =
                 -gamepad1.left_stick_x * 0.5;
@@ -187,46 +206,41 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         turretIntegral = 0;
         turretLastError = 0;
     }
-    private void manualRampOverride() {
+    private void manualHoodOverride() {
         double input =
                 -gamepad1.right_stick_y;
         if (Math.abs(input) > 0.08) {
-            ramp.setPower(
-                    input * 0.35
+            hood.setPower(
+                    Math.pow(input, 2) // Changed the input from a multiplication to an exponential scaling to decrease motor sensitivity without limiting the power at 0.35
             );
-            rampIntegral = 0;
-            rampLastError = 0;
+            hoodIntegral = 0;
+            hoodLastError = 0;
         }
     }
-    private void runRampPID(
+    private void runHoodPID(
             double targetAngle
     ) {
         double currentAngle =
-                getRampAngle();
+                getHoodAngle();
         double error =
                 targetAngle - currentAngle;
-        rampIntegral += error * 0.01;
-        rampIntegral = clamp(
-                rampIntegral,
+        hoodIntegral += error * dt;
+        hoodIntegral = clamp(
+                hoodIntegral,
                 -50,
                 50
         );
         double derivative =
-                (error - rampLastError) / 0.01;
+                (error - hoodLastError) / dt;
         double power =
                 RAMP_KP * error
-                        + RAMP_KI * rampIntegral
+                        + RAMP_KI * hoodIntegral
                         + RAMP_KD * derivative;
-        power = clamp(
-                power,
-                -0.65,
-                0.65
-        );
-        if (Math.abs(error) < 0.25) {
-            power = 0;
-        }
-        ramp.setPower(power);
-        rampLastError = error;
+        // REMVOED the clamp. I also think that we are going to use a servo for the hood instead
+        // Removed the power requirement on the hood
+
+        hood.setPower(power);
+        hoodLastError = error;
     }
     private void runShooter() {
         LLResult result =
@@ -257,12 +271,6 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
     ) {
         double ty =
                 result.getTy();
-        double cameraHeight =
-                0.40;
-        double targetHeight =
-                1.20;
-        double cameraAngle =
-                0.0;
         double angle =
                 Math.toRadians(
                         cameraAngle + ty
@@ -330,7 +338,7 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         }
         return 5300;
     }
-    private double calculateRampAngle(
+    private double calculateHoodAngle(
             double distance
     ) {
         distance =
@@ -387,9 +395,9 @@ public class AhmedF_Shooter_Turret extends LinearOpMode {
         ) * 360.0
                 / TURRET_GEAR_RATIO;
     }
-    private double getRampAngle() {
+    private double getHoodAngle() {
         return (
-                ramp.getCurrentPosition()
+                hood.getCurrentPosition()
                         / RAMP_TICKS_PER_REV
         ) * 360.0
                 / RAMP_GEAR_RATIO;
